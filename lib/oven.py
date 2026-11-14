@@ -994,8 +994,29 @@ class PID():
     # settled on -50 to 50 and then divide by 50 at the end. This results
     # in a larger PID control window and much more accurate control...
     # instead of what used to be binary on/off control.
+    def scheduled_gains(self, setpoint):
+        '''Gain scheduling: at low temperatures heat only reaches the
+        thermocouple by convection, so the loop has a long dead time and
+        the kiln barely loses heat; the normal gains then oscillate.
+        Below pid_low_temp_full the low-temp gains are used, above
+        pid_low_temp_end the normal gains, linear blend in between.
+        Disabled (normal gains everywhere) if the settings are missing.'''
+        kp_low = getattr(config, 'pid_kp_low', None)
+        ki_low = getattr(config, 'pid_ki_low', None)
+        t_full = getattr(config, 'pid_low_temp_full', None)
+        t_end = getattr(config, 'pid_low_temp_end', None)
+        if None in (kp_low, ki_low, t_full, t_end) or setpoint >= t_end:
+            return self.kp, self.ki
+        if setpoint <= t_full or t_end <= t_full:
+            return kp_low, ki_low
+        f = (setpoint - t_full) / (t_end - t_full)
+        # blend the integral gain (1/ki), not ki itself
+        return (kp_low + f * (self.kp - kp_low),
+                1 / (1 / ki_low + f * (1 / self.ki - 1 / ki_low)))
+
     def compute(self, setpoint, ispoint, now):
         timeDelta = (now - self.lastNow).total_seconds()
+        kp, ki = self.scheduled_gains(setpoint)
 
         window_size = 100
 
@@ -1033,12 +1054,12 @@ class PID():
                     output = config.throttle_percent/100
                     log.info("max heating throttled at %d percent below %d degrees to prevent overshoot" % (config.throttle_percent,config.throttle_below_temp))
         else:
-            icomp = (error * timeDelta * (1/self.ki))
+            icomp = (error * timeDelta * (1/ki))
             self.iterm += icomp
             # anti windup: the integral alone can never exceed full output
             self.iterm = sorted([-1 * window_size, self.iterm, window_size])[1]
             dErr = -self.dInputFiltered
-            output = self.kp * error + self.iterm + self.kd * dErr
+            output = kp * error + self.iterm + self.kd * dErr
             output = sorted([-1 * window_size, output, window_size])[1]
             out4logs = output
             output = float(output / window_size)
@@ -1057,11 +1078,11 @@ class PID():
             'ispoint': ispoint,
             'err': error,
             'errDelta': dErr,
-            'p': self.kp * error,
+            'p': kp * error,
             'i': self.iterm,
             'd': self.kd * dErr,
-            'kp': self.kp,
-            'ki': self.ki,
+            'kp': kp,
+            'ki': ki,
             'kd': self.kd,
             'pid': out4logs,
             'out': output,

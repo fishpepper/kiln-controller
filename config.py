@@ -161,6 +161,20 @@ pid_kd = 50 # 500 amplified sensor spikes into relay chatter # Derivative
 # reject more sensor noise but react later.
 pid_kd_filter_time = 10
 
+# Low temperature gain scheduling. Below ~200C the heat reaches the
+# thermocouple mostly by convection (minutes of dead time) and the kiln
+# hardly loses heat, so kp=10 tends to make the temperature swing by a
+# few degrees with a period of several minutes. Gains are based on the
+# setpoint:
+#   setpoint <= pid_low_temp_full : pid_kp_low / pid_ki_low
+#   setpoint >= pid_low_temp_end  : pid_kp / pid_ki (unchanged)
+#   in between                    : linear blend
+# Comment out to disable. Same unit as temp_scale.
+pid_kp_low = 6
+pid_ki_low = 240
+pid_low_temp_full = 100
+pid_low_temp_end = 200
+
 ########################################################################
 #
 # Initial heating and Integral Windup
