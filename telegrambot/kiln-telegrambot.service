@@ -1,0 +1,21 @@
+# systemd USER unit for the watcher machine (not the kiln Pi).
+#   mkdir -p ~/.config/systemd/user
+#   cp kiln-telegrambot.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now kiln-telegrambot
+#   loginctl enable-linger $USER     # keep running without a login session
+# Adjust the paths if the checkout is not ~/kiln-controller.
+[Unit]
+Description=kiln-telegrambot (Telegram watchdog for the kiln controller)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=%h/kiln-controller/telegrambot/venv/bin/python %h/kiln-controller/telegrambot/kiln-telegrambot.py
+Restart=always
+RestartSec=10
+# exit code 3 = config missing/incomplete: don't restart-loop
+RestartPreventExitStatus=3
+
+[Install]
+WantedBy=default.target

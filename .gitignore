@@ -10,3 +10,5 @@ thumbs.db
 .idea/*
 state.json
 venv/*
+telegrambot/venv/
+.kiln_controller

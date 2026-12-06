@@ -1,0 +1,5 @@
+# Append ONE line like this to /home/pi/.ssh/authorized_keys on the Pi.
+# Replace the key with the content of ~/.ssh/kiln_emergency.pub from the
+# watcher machine. The forced command means this key can only run
+# kiln-emergency-stop.sh (relays | stop | log), no shell, no forwarding.
+command="/home/pi/kiln-controller/telegrambot/pi/kiln-emergency-stop.sh",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA...replace-me... kiln-telegrambot

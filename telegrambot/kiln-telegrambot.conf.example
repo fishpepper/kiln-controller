@@ -1,0 +1,43 @@
+# kiln-telegrambot configuration
+# copy to ~/.kiln_controller on the WATCHER machine and chmod 600 it.
+# NEVER commit the real file, it contains the bot token.
+# All keys except token/chat_id are optional; shown values are the defaults.
+
+[telegram]
+# from @BotFather (/newbot)
+token   = 123456789:AAH-replace-me
+# your chat id (@userinfobot, or https://api.telegram.org/bot<TOKEN>/getUpdates)
+# only this chat may talk to the bot
+chat_id = 987654321
+
+[kiln]
+# where kiln-controller.py listens (websocket /status, POST /api)
+url         = http://kiln:8081
+# ssh target for emergency actions (forced command kiln-emergency-stop.sh)
+ssh         = pi@kiln
+# private key for that; empty = ssh default key / agent
+ssh_key     = ~/.ssh/kiln_emergency
+# s, max time for one ssh call
+ssh_timeout = 30
+# C or F, only for display
+temp_unit   = C
+
+[alerts]
+# s between status messages while firing
+status_interval   = 3600
+# s without state from the controller -> unreachable (alert only while firing)
+controller_silent = 30
+# s without oven control loop heartbeat -> alert
+loop_stall        = 60
+# degrees above target ...
+overtemp_delta    = 25
+# ... for this many minutes -> alert (stuck relay?)
+overtemp_minutes  = 5
+# s a STOP / RELAYS OFF button stays valid
+stop_confirm      = 120
+# s to wait for IDLE after the API stop before stopping the service via ssh
+api_stop_wait     = 10
+# s after STOP until the temperature trend message
+stop_followup     = 60
+# s between checks
+tick              = 1
