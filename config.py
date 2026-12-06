@@ -338,3 +338,16 @@ mqtt_powermeter_topic = "kiln/powermeter"
 # To prevent throttling, set throttle_percent to 100.
 throttle_below_temp = 300
 throttle_percent = 80
+
+########################################################################
+# Telegram bot (kiln-telegram.py, separate process / systemd service)
+# Secrets (TELEGRAM_TOKEN=..., TELEGRAM_CHAT_ID=...) live in
+# ~/.kiln_controller and are never committed. Without that file the bot
+# prints a message and exits.
+telegram_url = "http://localhost:8081"   # where kiln-controller.py listens
+telegram_status_interval = 3600          # s, status message while firing
+telegram_overtemp_alert = 25             # deg above target ...
+telegram_overtemp_minutes = 5            # ... for this long -> alert
+telegram_controller_silent = 30          # s without state from controller -> alert
+telegram_loop_stall = 60                 # s without oven loop heartbeat -> alert
+telegram_stop_confirm_timeout = 120      # s a STOP button stays valid

@@ -571,6 +571,10 @@ class Oven(threading.Thread):
         self.daemon = True
         self.temperature = 0
         self.time_step = config.pid_cycle_time
+        # why the last run ended (shown in UI/telegram), and a heartbeat of
+        # the control loop so an external watchdog can detect a hung loop
+        self.abort_reason = None
+        self.last_loop = time.time()
         self.reset()
 
     def reset(self):
@@ -644,11 +648,15 @@ class Oven(threading.Thread):
         self.profile = profile
         self.totaltime = profile.get_duration()
         self.state = "RUNNING"
+        self.abort_reason = None
         log.info("Running schedule %s starting at %d minutes" % (profile.name,startat))
         self.emergency_release()
         log.info("Starting")
         
-    def abort_run(self):
+    def abort_run(self, reason=None):
+        if reason and self.state != "IDLE":
+            self.abort_reason = reason
+            log.info("aborting run: %s" % reason)
         self.reset()
         self.save_automatic_restart_state()
         self.emergency_trigger()
@@ -693,12 +701,12 @@ class Oven(threading.Thread):
             config.emergency_shutoff_temp):
             log.info("emergency!!! temperature too high")
             if config.ignore_temp_too_high == False:
-                self.abort_run()
+                self.abort_run("temperature too high (>= %s)" % config.emergency_shutoff_temp)
         
         if self.board.temp_sensor.status.over_error_limit():
             log.info("emergency!!! too many errors in a short period")
             if config.ignore_tc_too_many_errors == False:
-                self.abort_run()
+                self.abort_run("too many thermocouple errors")
 
         # no fresh temperature reading for too long: the controller is
         # running blind on the last value, so cut the heat
@@ -708,13 +716,13 @@ class Oven(threading.Thread):
             if age >= config.temperature_stale_shutoff:
                 log.error("emergency!!! no temperature reading for %d s (last error: %s), shutting down" %
                     (age, sensor.last_error))
-                self.abort_run()
+                self.abort_run("no temperature reading for %d s (%s)" % (age, sensor.last_error))
 
     def reset_if_schedule_ended(self):
         if self.runtime > self.totaltime:
             log.info("schedule ended, shutting down")
             log.info("total cost = %s%.2f" % (config.currency_type,self.cost))
-            self.abort_run()
+            self.abort_run("schedule ended")
 
     def update_cost(self):
         if self.heat:
@@ -755,6 +763,8 @@ class Oven(threading.Thread):
             'profile': self.profile.name if self.profile else None,
             'pidstats': self.pid.pidstats,
             'catching_up': self.catching_up,
+            'abort_reason': self.abort_reason,
+            'last_loop_age': time.time() - self.last_loop,
         }
         sensor = getattr(getattr(self, 'board', None), 'temp_sensor', None)
         if sensor is not None and hasattr(sensor, 'seconds_since_good_read'):
@@ -840,12 +850,13 @@ class Oven(threading.Thread):
                 # Fail safe: stop the run and cut the heat.
                 log.exception("Unexpected error in oven control loop, aborting run")
                 try:
-                    self.abort_run()
+                    self.abort_run("control loop error")
                 except Exception:
                     log.exception("abort_run failed")
                 time.sleep(1)
 
     def run_once(self):
+        self.last_loop = time.time()
         log.debug('Oven running on ' + threading.current_thread().name)
         if self.state == "IDLE":
             if self.should_i_automatic_restart() == True:

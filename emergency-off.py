@@ -27,3 +27,11 @@ print("emergency configured as config.gpio_emergency = %s BCM pin\n" % (config.g
 
 print("\nsetting emergency IO low")
 emergency.value = False
+
+# also switch the heater SSR output off (respecting inversion). The pin
+# state is kept after this script exits (no GPIO cleanup on purpose).
+heater = digitalio.DigitalInOut(config.gpio_heat)
+heater.direction = digitalio.Direction.OUTPUT
+heater.value = config.gpio_heat_invert
+print("heater configured as config.gpio_heat = %s, set to off (%s)" % (config.gpio_heat, heater.value))
+print("EMERGENCY-OFF DONE")

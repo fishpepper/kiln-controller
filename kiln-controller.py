@@ -98,7 +98,8 @@ def handle_api():
 
     if bottle.request.json['cmd'] == 'stop':
         log.info("api stop command received")
-        oven.abort_run()
+        reason = bottle.request.json.get('reason', 'api')
+        oven.abort_run("stop (%s)" % reason)
 
     if bottle.request.json['cmd'] == 'memo':
         log.info("api memo command received")
@@ -174,7 +175,7 @@ def handle_control():
                     #simulation_watcher.record(profile)
                 elif msgdict.get("cmd") == "STOP":
                     log.info("Stop command received")
-                    oven.abort_run()
+                    oven.abort_run("stop (web)")
             time.sleep(1)
         except WebSocketError as e:
             log.error(e)
