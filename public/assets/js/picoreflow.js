@@ -87,6 +87,33 @@ function deleteProfile()
 }
 
 
+function updateSensorStatus(x)
+{
+    // backlog messages and older servers don't carry sensor health
+    if (x.type == "backlog" || typeof x.sensor_age === 'undefined') return;
+
+    var age = Math.round(x.sensor_age);
+    $('#sensor_errors').html(x.sensor_errors);
+    $('#sensor_reconnects').html(x.sensor_reconnects || 0);
+    if (age >= x.sensor_stale_warning)
+    {
+        var msg = 'NO TEMPERATURE READING FOR ' + age + ' s';
+        if (x.sensor_last_error) msg += ' (' + $('<span>').text(x.sensor_last_error).html() + ')';
+        if (x.state == "RUNNING" || x.state == "PAUSED")
+            msg += ' &ndash; heating will be cut at ' + x.sensor_stale_shutoff + ' s';
+        $('#sensor_text').html(msg);
+        $('#sensor_status').addClass('sensor-warn');
+    }
+    else
+    {
+        var txt = 'OK';
+        if (x.sensor_errors > 0 && x.sensor_last_error)
+            txt += ' (last error: ' + $('<span>').text(x.sensor_last_error).html() + ')';
+        $('#sensor_text').html(txt);
+        $('#sensor_status').removeClass('sensor-warn');
+    }
+}
+
 function updateProgress(percentage)
 {
     if(state=="RUNNING")
@@ -588,6 +615,7 @@ $(document).ready(function()
                 state_last = state;
 
             }
+            updateSensorStatus(x);
         };
 
         // Config Socket /////////////////////////////////

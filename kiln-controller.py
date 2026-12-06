@@ -264,9 +264,17 @@ def get_profiles():
     except:
         profile_files = []
     profiles = []
-    for filename in profile_files:
-        with open(os.path.join(profile_path, filename), 'r') as f:
-            profiles.append(json.load(f))
+    for filename in sorted(profile_files):
+        path = os.path.join(profile_path, filename)
+        # skip subdirectories and non-profile files; one bad entry
+        # must not hide the whole profile list
+        if not filename.endswith(".json") or not os.path.isfile(path):
+            continue
+        try:
+            with open(path, 'r') as f:
+                profiles.append(json.load(f))
+        except Exception as e:
+            log.error("could not load profile %s: %s" % (path, e))
     profiles = normalize_temp_units(profiles)
     return json.dumps(profiles)
 

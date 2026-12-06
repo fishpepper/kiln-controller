@@ -216,7 +216,21 @@ time_scale_profile  = "m" # s = Seconds | m = Minutes | h = Hours - Enter and vi
 # naturally cool off. If your SSR has failed/shorted/closed circuit, this
 # means your kiln receives full power until your house burns down.
 # this should not replace you watching your kiln or use of a kiln-sitter
-emergency_shutoff_temp = 2264 #cone 7
+# Same unit as temp_scale! (2264 was the Fahrenheit value for cone 7,
+# which in Celsius meant no shutoff at all.) Highest profile is 1210 C.
+emergency_shutoff_temp = 1260 # C, ~cone 7 + margin
+
+# Temperature sensor watchdog (seconds without a valid reading).
+# After temperature_stale_warning the web UI shows a warning.
+# After temperature_stale_shutoff the run is aborted and heating is cut,
+# because the controller would otherwise run blind on the last value.
+temperature_stale_warning = 30
+temperature_stale_shutoff = 300
+
+# While modbus temperature reads keep failing, throw away the modbus
+# connection and build a fresh one every N seconds (recovers the bus after
+# e.g. an EMI-induced USB stall, like a service restart does).
+modbus_reconnect_interval = 15
 
 # If the current temperature is outside the pid control window,
 # delay the schedule until it does back inside. This allows for heating

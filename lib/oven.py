@@ -88,32 +88,73 @@ class RealBoard(Board):
         self.meter = None
         self.modbus_lock = threading.Lock()
         self.load_libs()
-        self.init_meter()
+        if config.modbus or config.modbus_meter_enabled:
+            if not self.open_modbus():
+                print(f"ERROR: MODBUS - could not connect to {config.modbus_port}", file=sys.stderr)
+                sys.exit(1)
         self.temp_sensor = self.choose_tempsensor()
+        if isinstance(self.temp_sensor, TemperatureModbus):
+            self.temp_sensor.reconnect = self.reconnect_modbus
         Board.__init__(self)
 
     def load_libs(self):
         import board
         self.name = board.board_id
 
-    def init_meter(self):
-        """If modbus meter is enabled, create SDM72 which owns the serial connection."""
-        if not config.modbus_meter_enabled:
-            return
+    def open_modbus(self):
+        '''Create the modbus connection. If the SDM72 meter is enabled it owns
+        the serial connection and the thermocouple shares its client.
+        Returns True if the port is open. Caller must hold modbus_lock
+        unless nothing else uses the bus yet (startup).'''
         port = config.modbus_port
-        log.info(f"modbus meter: SDM72 on {port} at {config.modbus_baudrate}, slave {config.modbus_meter_slave}")
-        self.meter = sdm_modbus.SDM72(
-            device=port,
-            baud=config.modbus_baudrate,
-            stopbits=1,
+        if config.modbus_meter_enabled:
+            log.info(f"modbus meter: SDM72 on {port} at {config.modbus_baudrate}, slave {config.modbus_meter_slave}")
+            self.meter = sdm_modbus.SDM72(
+                device=port,
+                baud=config.modbus_baudrate,
+                stopbits=1,
+                parity="N",
+                timeout=0.3,
+                unit=config.modbus_meter_slave,
+            )
+            if not self.meter.connected():
+                self.meter.connect()
+            self.modbus_client = self.meter.client
+            return self.meter.connected()
+
+        log.info(f"modbus: using {port} at {config.modbus_baudrate}")
+        self.modbus_client = ModbusSerialClient(
+            port=port,
+            baudrate=config.modbus_baudrate,
+            bytesize=8,
             parity="N",
+            stopbits=1,
             timeout=0.3,
-            unit=config.modbus_meter_slave,
         )
-        if not self.meter.connected():
-            print(f"ERROR: MODBUS - could not connect to {port}", file=sys.stderr)
-            sys.exit(1)
-        self.modbus_client = self.meter.client
+        return self.modbus_client.connect()
+
+    def reconnect_modbus(self):
+        '''Throw away the modbus client and build a fresh one, like a process
+        restart does. pymodbus' own close/reopen may not recover the bus
+        after a USB stall (e.g. caused by EMI), a fresh client does.'''
+        with self.modbus_lock:
+            log.warning("modbus: rebuilding connection on %s" % config.modbus_port)
+            try:
+                if self.modbus_client is not None:
+                    self.modbus_client.close()
+            except Exception as e:
+                log.error("modbus: error closing old client: %s" % e)
+            try:
+                ok = self.open_modbus()
+            except Exception as e:
+                log.error("modbus: could not rebuild connection: %s" % e)
+                return False
+            self.temp_sensor.client = self.modbus_client
+            if ok:
+                log.warning("modbus: connection rebuilt, port open")
+            else:
+                log.error("modbus: connection rebuilt but port not open")
+            return ok
 
     def choose_tempsensor(self):
         if config.max31855:
@@ -121,24 +162,7 @@ class RealBoard(Board):
         if config.max31856:
             return Max31856()
         if config.modbus:
-            if self.modbus_client:
-                self.client = self.modbus_client
-            else:
-                port = config.modbus_port
-                log.info(f"modbus: using {port} at {config.modbus_baudrate}")
-                self.client = ModbusSerialClient(
-                    port=port,
-                    baudrate=config.modbus_baudrate,
-                    bytesize=8,
-                    parity="N",
-                    stopbits=1,
-                    timeout=0.3,
-                )
-                if not self.client.connect():
-                    print(f"ERROR: MODBUS - could not connect to {port}", file=sys.stderr)
-                    sys.exit(1)
-
-            return TemperatureModbus(self.client, config.modbus_thermo_reg, config.modbus_thermo_slave, self.modbus_lock)
+            return TemperatureModbus(self.modbus_client, config.modbus_thermo_reg, config.modbus_thermo_slave, self.modbus_lock)
 
     def read_meter(self):
         if self.meter is None:
@@ -172,6 +196,18 @@ class TempSensor(threading.Thread):
         self.daemon = True
         self.time_step = config.pid_cycle_time
         self.status = ThermocoupleTracker()
+        # sensor health, reported to the UI and used for the
+        # stale-reading shutoff in Oven.reset_if_emergency()
+        self.last_good_read = time.time()
+        self.read_errors = 0
+        self.last_error = None
+        # optional callable that rebuilds the bus connection (set by board)
+        self.reconnect = None
+        self.reconnects = 0
+        self.last_reconnect_attempt = 0
+
+    def seconds_since_good_read(self):
+        return time.time() - self.last_good_read
 
 class TempSensorSimulated(TempSensor):
     '''Simulates a temperature sensor '''
@@ -180,6 +216,8 @@ class TempSensorSimulated(TempSensor):
         self.simulated_temperature = config.sim_t_env
     def temperature(self):
         return self.simulated_temperature
+    def seconds_since_good_read(self):
+        return 0  # simulated sensor never goes stale
 
 class TempSensorReal(TempSensor):
     '''real temperature sensor that samples continuously
@@ -206,17 +244,33 @@ class TempSensorReal(TempSensor):
         '''read temp from tc and convert if needed'''
         try:
             temp = self.raw_temp() # raw_temp provided by subclasses
+            if temp is None:
+                raise ThermocoupleError("no reading")
             if config.temp_scale.lower() == "f":
                 temp = (temp*9/5)+32
             self.status.good()
+            self.last_good_read = time.time()
             return temp
         except ThermocoupleError as tce:
-            if tce.ignore:
+            self.read_errors += 1
+            self.last_error = tce.message
+            if tce.comm:
+                # communication errors (e.g. modbus timeout after EMI) are
+                # not counted towards the too-many-errors limit. The stale
+                # reading watchdog in Oven.reset_if_emergency() handles them.
+                log.error("Problem communicating with temp sensor: %s" % (tce.message))
+            elif tce.ignore:
                 log.error("Problem reading temp (ignored) %s" % (tce.message))
                 self.status.good()
             else:
                 log.error("Problem reading temp %s" % (tce.message))
                 self.status.bad()
+        except Exception as e:
+            # never let an unexpected error escape: a dead sensor thread
+            # leaves the oven running on a frozen temperature
+            self.read_errors += 1
+            self.last_error = "%s: %s" % (type(e).__name__, e)
+            log.exception("Unexpected error reading temp sensor")
         return None
 
     def temperature(self):
@@ -225,10 +279,30 @@ class TempSensorReal(TempSensor):
 
     def run(self):
         while True:
-            temp = self.get_temperature()
-            if temp:
-                self.temptracker.add(temp)
+            try:
+                temp = self.get_temperature()
+                if temp:
+                    self.temptracker.add(temp)
+                else:
+                    self.maybe_reconnect()
+            except Exception:
+                log.exception("Unexpected error in temp sensor thread")
             time.sleep(self.sleeptime)
+
+    def maybe_reconnect(self):
+        '''rebuild the bus connection while readings keep failing,
+        at most every modbus_reconnect_interval seconds'''
+        if self.reconnect is None:
+            return
+        interval = config.modbus_reconnect_interval
+        now = time.time()
+        if (self.seconds_since_good_read() >= interval and
+                now - self.last_reconnect_attempt >= interval):
+            self.last_reconnect_attempt = now
+            self.reconnects += 1
+            log.warning("no temperature reading for %d s, reconnect attempt %d" %
+                (self.seconds_since_good_read(), self.reconnects))
+            self.reconnect()
 
 class TempTracker(object):
     '''time-based sliding window of temperature samples'''
@@ -301,7 +375,13 @@ class ThermocoupleError(Exception):
     '''
     def __init__(self, message):
         self.ignore = False
+        # True for errors talking to the sensor (bus/serial), as opposed
+        # to the sensor reporting a thermocouple fault
+        self.comm = getattr(self, 'comm', False)
         self.message = message
+        if not hasattr(self, 'map'):
+            self.orig_message = message
+            self.map = {}
         self.map_message()
         self.set_ignore()
         super().__init__(self.message)
@@ -376,6 +456,7 @@ class TemperatureModbus_Error(ThermocoupleError):
                 "tc1_nan" : "thermocouple returned NaN",
                 "tc1 error" : "not connected",
             }
+        self.comm = message in ("modbus", "serial", "value")
         super().__init__(message)
 
 
@@ -424,25 +505,29 @@ class TemperatureModbus(TempSensorReal):
         log.info(f"Thermocouple type verified: {device_tc_type}")
 
     def raw_temp(self):
-        with self.lock:
-            result = self.client.read_holding_registers(self.reg, count=2, slave=self.slave)
         try:
-            if not result.isError():
-                registers = result.registers
-                raw = struct.pack(">HH", registers[0], registers[1])
-                value = struct.unpack(">f", raw)[0]
+            # the read itself must be inside the try: a ModbusIOException
+            # (no response) escaping here killed the sensor thread
+            with self.lock:
+                result = self.client.read_holding_registers(self.reg, count=2, slave=self.slave)
+            if result.isError():
+                log.error(f"modbus error response: {result}")
+                raise TemperatureModbus_Error("modbus")
+            registers = result.registers
+            raw = struct.pack(">HH", registers[0], registers[1])
+            value = struct.unpack(">f", raw)[0]
 
-                log.info(f"modbus got temp: {value}")
+            log.info(f"modbus got temp: {value}")
 
-                import math
-                if math.isnan(value):
-                    raise TemperatureModbus_Error("tc1_nan")
-                if value > 1500.0:
-                    raise TemperatureModbus_Error("tc1_high")
-                if value < -10.0:
-                    raise TemperatureModbus_Error("tc1_low")
+            import math
+            if math.isnan(value):
+                raise TemperatureModbus_Error("tc1_nan")
+            if value > 1500.0:
+                raise TemperatureModbus_Error("tc1_high")
+            if value < -10.0:
+                raise TemperatureModbus_Error("tc1_low")
 
-                return value
+            return value
         except ModbusException as e:
             log.error(f"modbus exception: {e}")
             raise TemperatureModbus_Error("modbus")
@@ -615,6 +700,16 @@ class Oven(threading.Thread):
             if config.ignore_tc_too_many_errors == False:
                 self.abort_run()
 
+        # no fresh temperature reading for too long: the controller is
+        # running blind on the last value, so cut the heat
+        sensor = self.board.temp_sensor
+        if hasattr(sensor, 'seconds_since_good_read'):
+            age = sensor.seconds_since_good_read()
+            if age >= config.temperature_stale_shutoff:
+                log.error("emergency!!! no temperature reading for %d s (last error: %s), shutting down" %
+                    (age, sensor.last_error))
+                self.abort_run()
+
     def reset_if_schedule_ended(self):
         if self.runtime > self.totaltime:
             log.info("schedule ended, shutting down")
@@ -661,6 +756,14 @@ class Oven(threading.Thread):
             'pidstats': self.pid.pidstats,
             'catching_up': self.catching_up,
         }
+        sensor = getattr(getattr(self, 'board', None), 'temp_sensor', None)
+        if sensor is not None and hasattr(sensor, 'seconds_since_good_read'):
+            state['sensor_age'] = sensor.seconds_since_good_read()
+            state['sensor_errors'] = sensor.read_errors
+            state['sensor_last_error'] = sensor.last_error
+            state['sensor_reconnects'] = getattr(sensor, 'reconnects', 0)
+            state['sensor_stale_warning'] = config.temperature_stale_warning
+            state['sensor_stale_shutoff'] = config.temperature_stale_shutoff
         return state
 
     def save_state(self):
@@ -707,6 +810,13 @@ class Oven(threading.Thread):
         filename = "%s.json" % (d["profile"])
         profile_path = os.path.abspath(os.path.join(os.path.dirname( __file__ ), '..', 'storage','profiles',filename))
 
+        if not os.path.isfile(profile_path):
+            log.error("automatic restart not possible, profile file missing: %s" % profile_path)
+            # mark the saved state IDLE so we don't retry every second
+            self.reset()
+            self.save_automatic_restart_state()
+            return
+
         log.info("automatically restarting profile = %s at minute = %d" % (profile_path,startat))
         with open(profile_path) as infile:
             profile_json = json.dumps(json.load(infile))
@@ -722,29 +832,43 @@ class Oven(threading.Thread):
 
     def run(self):
         while True:
-            log.debug('Oven running on ' + threading.current_thread().name)
-            if self.state == "IDLE":
-                if self.should_i_automatic_restart() == True:
-                    self.automatic_restart()
+            try:
+                self.run_once()
+            except Exception:
+                # never let the control thread die: the web UI would keep
+                # accepting commands while nothing controls the kiln.
+                # Fail safe: stop the run and cut the heat.
+                log.exception("Unexpected error in oven control loop, aborting run")
+                try:
+                    self.abort_run()
+                except Exception:
+                    log.exception("abort_run failed")
                 time.sleep(1)
-                continue
-            if self.state == "PAUSED":
-                self.start_time = self.get_start_time()
-                self.update_runtime()
-                self.update_target_temp()
-                self.heat_then_cool()
-                self.reset_if_emergency()
-                self.reset_if_schedule_ended()
-                continue
-            if self.state == "RUNNING":
-                self.update_cost()
-                self.save_automatic_restart_state()
-                self.kiln_must_catch_up()
-                self.update_runtime()
-                self.update_target_temp()
-                self.heat_then_cool()
-                self.reset_if_emergency()
-                self.reset_if_schedule_ended()
+
+    def run_once(self):
+        log.debug('Oven running on ' + threading.current_thread().name)
+        if self.state == "IDLE":
+            if self.should_i_automatic_restart() == True:
+                self.automatic_restart()
+            time.sleep(1)
+            return
+        if self.state == "PAUSED":
+            self.start_time = self.get_start_time()
+            self.update_runtime()
+            self.update_target_temp()
+            self.heat_then_cool()
+            self.reset_if_emergency()
+            self.reset_if_schedule_ended()
+            return
+        if self.state == "RUNNING":
+            self.update_cost()
+            self.save_automatic_restart_state()
+            self.kiln_must_catch_up()
+            self.update_runtime()
+            self.update_target_temp()
+            self.heat_then_cool()
+            self.reset_if_emergency()
+            self.reset_if_schedule_ended()
 
 class SimulatedOven(Oven):
 

@@ -408,3 +408,19 @@ body {
     overflow-x: hidden;
     overflow-y: hidden;
 }
+
+/* temperature sensor health line below the graph */
+.sensor-status {
+    font-size: 13px;
+    color: #777;
+    padding: 4px 8px;
+    margin-bottom: 10px;
+    border-radius: 4px;
+}
+
+.sensor-status.sensor-warn {
+    font-size: 16px;
+    font-weight: bold;
+    color: #fff;
+    background: rgb(206,57,20);
+}
